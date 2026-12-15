@@ -6,53 +6,84 @@ privacy-tech-lab, https://privacytechlab.org/
 /*
 complianceData.js
 ================================================================================
-Fetches and processes GPC compliance data from state-specific hosted CSV files.
-CSV URLs are read dynamically from states.json hosted on GitHub so they can be
-updated server-side without requiring an extension update.
+Fetches and processes GPC compliance data from state-specific CSV files hosted
+in the gpc-web-ui repo under client/crawl-data/<STATE>/.
 
-Compliance is determined exclusively by the `compliance_classification` column 
-present in the all_sites CSV. The parsed JSON object is attached to each domain 
-entry as `classification` so the popup can show per-family status 
+Instead of reading a states.json config, the newest CSV for a state is found by
+listing that folder through the GitHub contents API and picking the file with
+the latest period in its name (e.g. "Crawl_Data_CA - AugSep2026.csv").
+
+Compliance is determined exclusively by the `complianceClassification` column
+in the CSV. The parsed JSON object is attached to each domain entry as
+`classification` so the popup can show per-family status
 (USPS, OptanonConsent, Well-known, GPP).
 */
 
+// ---- Config -------------------------------------------------------------
+//const REPO = 'privacy-tech-lab/gpc-web-ui';
+const BRANCH = 'main';
+//const CRAWL_DATA_DIR = 'client/crawl-data';
 
-// Permalink to raw states.json — use raw.githubusercontent.com so fetch() gets JSON, not an HTML page
-const STATES_JSON_URL = 'https://raw.githubusercontent.com/privacy-tech-lab/gpc-web-ui/master/client/public/states.json';
+const REPO = 'mccoogp/temp-crawl-data';
+const CRAWL_DATA_DIR = 'crawl-data';
 
-// Human-readable state names (used to look up entries in states.json)
+
+// Human-readable state names
 export const STATE_NAMES = {
   CA: 'California',
   CO: 'Colorado',
   CT: 'Connecticut',
 };
 
+// Subfolder of client/crawl-data/ for each state
+const STATE_FOLDERS = {
+  CA: 'CA',
+  CO: 'CO',
+  CT: 'CT',
+};
+
 // Cache TTL: 24 hours
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Converts a GitHub blob URL to a raw.githubusercontent.com URL so fetch()
- * receives the raw file content rather than an HTML page.
- */
-function toRawUrl(blobUrl) {
-  const githubMatch = blobUrl.match(
-    /^https:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/(.+)$/
-  );
-  if (githubMatch) {
-    return `https://raw.githubusercontent.com/${githubMatch[1]}/${githubMatch[2]}`;
-  }
-  return blobUrl;
+const MONTHS = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+
+// "Crawl_Data_CA - AugSep2026.csv" -> 202609 (year*100 + LAST month in the range)
+function periodScore(filename) {
+  const m = filename.match(/-\s*([A-Za-z]+)(\d{4})\.csv$/i);
+  if (!m) return 0;
+  const months = m[1].toLowerCase().match(/jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec/g);
+  if (!months) return 0;
+  return Number(m[2]) * 100 + (MONTHS.indexOf(months[months.length - 1]) + 1);
 }
 
 /**
- * Fetches states.json from the remote host to retrieve current CSV URLs.
+ * Lists client/crawl-data/<state folder> via the GitHub contents API and
+ * returns the raw download URL of the newest all-sites CSV.
  */
-async function fetchStatesConfig() {
-  const response = await fetch(STATES_JSON_URL);
+async function findLatestCsvUrl(stateCode) {
+  const folder = STATE_FOLDERS[stateCode];
+  const apiUrl =
+    `https://api.github.com/repos/${REPO}/contents/${CRAWL_DATA_DIR}/${folder}?ref=${BRANCH}`;
+
+  const response = await fetch(apiUrl, {
+    headers: { Accept: 'application/vnd.github+json' },
+  });
   if (!response.ok) {
-    throw new Error(`Failed to fetch states.json (${response.status})`);
+    throw new Error(`Failed to list ${CRAWL_DATA_DIR}/${folder} (${response.status})`);
   }
-  return response.json();
+
+  const files = (await response.json())
+    .filter(f =>
+      f.type === 'file' &&
+      f.name.toLowerCase().endsWith('.csv') &&
+      !f.name.toLowerCase().includes('noncompliant')
+    )
+    .sort((a, b) => periodScore(b.name) - periodScore(a.name) || b.name.localeCompare(a.name));
+
+  if (files.length === 0 || !files[0].download_url) {
+    throw new Error(`No CSV found in ${CRAWL_DATA_DIR}/${folder}`);
+  }
+  return files[0].download_url; // already a raw.githubusercontent.com URL
 }
 
 function parseCSVLine(line) {
@@ -143,47 +174,31 @@ async function fetchAllSitesData(url) {
  * Fetches and processes compliance data for a specific state.
  */
 export async function fetchComplianceData(stateCode) {
-  const stateName = STATE_NAMES[stateCode];
-  if (!stateName) {
+  if (!STATE_NAMES[stateCode]) {
     throw new Error(`Unknown state code: ${stateCode}`);
-  }
-
-  let statesConfig;
-  try {
-    statesConfig = await fetchStatesConfig();
-  } catch (error) {
-    console.error('Could not reach states.json config server:', error);
-    return { error: 'fetch_error' };
-  }
-
-  const stateEntry = statesConfig[stateName];
-  if (!stateEntry || !stateEntry.all_sites) {
-    console.error(`states.json does not contain a valid entry for: ${stateName}`);
-    return { error: 'fetch_error' };
   }
 
   let allSitesUrl;
   try {
-    allSitesUrl = toRawUrl(stateEntry.all_sites);
+    allSitesUrl = await findLatestCsvUrl(stateCode);
   } catch (error) {
-    console.error('Failed to parse CSV URLs from states.json:', error);
+    console.error(`Could not locate crawl CSV for ${stateCode}:`, error);
     return { error: 'fetch_error' };
   }
 
-  console.log(`Fetching ${stateCode} compliance data (all_sites)...`);
+  console.log(`Fetching ${stateCode} compliance data from ${allSitesUrl}...`);
 
   let allSitesData;
   try {
     allSitesData = await fetchAllSitesData(allSitesUrl);
   } catch (error) {
-    console.error(`Failed to fetch compliance CSVs for ${stateCode}:`, error);
+    console.error(`Failed to fetch compliance CSV for ${stateCode}:`, error);
     return { error: 'fetch_error' };
   }
 
   console.log(`${stateCode}: ${allSitesData.size} all_sites processed`);
 
   const complianceMap = {};
-
   for (const [domain, { classification }] of allSitesData) {
     complianceMap[domain] = {
       classification // null when CSV lacks the column or value is JSON null
