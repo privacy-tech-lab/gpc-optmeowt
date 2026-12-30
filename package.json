@@ -37,9 +37,9 @@
     "path": "^0.12.7",
     "psl": "^1.8.0",
     "puppeteer": "^26.3.0",
-    "rimraf": "^6.1.5",
+    "rimraf": "^6.1.6",
     "tippy.js": "^6.3.7",
-    "uikit": "3.25.33"
+    "uikit": "3.25.34"
   },
   "devDependencies": {
     "@babel/core": "^8.1.9",
@@ -55,7 +55,7 @@
     "style-loader": "^4.0.0",
     "terser-webpack-plugin": "^5.0.0",
     "wait-on": "^9.5.1",
-    "webpack": "^5.114.1",
+    "webpack": "^5.114.4",
     "webpack-cli": "^8.0.0",
     "webpack-dev-server": "^6.4.1",
     "workbox-webpack-plugin": "^7.4.1"
